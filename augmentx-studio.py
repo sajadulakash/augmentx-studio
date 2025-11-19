@@ -1,8 +1,8 @@
-"""CLI script for generating synthetic datasets.
-
+# CLI script for generating synthetic datasets.
+"""
 Author: Sajadul Akash
 Email: sajadulakash@gmail.com
-Position: Junior Software Engineer (ML Applications) at FringeCore
+Position: Junior Software Engineer (ML Applications) @ FringeCore
 """
 
 
@@ -14,7 +14,40 @@ import cv2
 import numpy as np
 import random
 
+# ============================================================================
+# CONFIGURATION VARIABLES
+# ============================================================================
+
+# Number of images to generate per background
+IMAGES_PER_BACKGROUND = 3
+# Class ID for YOLO annotation (0 for single class, can be 0, 1, 2, etc. for multi-class)
+CLASS_ID = 1
+# Scale percentage of product relative to background area (min, max) - will be randomized
+PRODUCT_SCALE_PERCENTAGE = (0.5, 3)  # Random value between 1% and 5%
+# Color matching blend factor (0 = no change, 1 = full adjustment)
+COLOR_BLEND_FACTOR = 0.4
+# Color adjustment limits (prevents extreme color shifts)
+COLOR_ADJUSTMENT_MIN = 0.7
+COLOR_ADJUSTMENT_MAX = 1.3
+
+# ============================================================================
+
 logger = logging.getLogger(__name__)
+
+
+def get_random_scale_percentage():
+    """
+    Get a random scale percentage from the configured range.
+    
+    Returns:
+        Random scale percentage as a float
+    """
+    if isinstance(PRODUCT_SCALE_PERCENTAGE, tuple):
+        min_scale, max_scale = PRODUCT_SCALE_PERCENTAGE
+        return random.uniform(min_scale, max_scale)
+    else:
+        # If not a tuple, return the fixed value
+        return PRODUCT_SCALE_PERCENTAGE
 
 
 def get_pixel_density(image):
@@ -54,16 +87,16 @@ def match_pixel_density(image, target_density):
     
     # Calculate adjustment factors with dampening to avoid extreme color shifts
     # Using a blend factor to make adjustments more subtle
-    blend_factor = 0.5  # 0 = no change, 1 = full adjustment
+    blend_factor = COLOR_BLEND_FACTOR
     
     b_factor = 1 + blend_factor * ((target_density['B'] / (current_density['B'] + 1e-5)) - 1)
     g_factor = 1 + blend_factor * ((target_density['G'] / (current_density['G'] + 1e-5)) - 1)
     r_factor = 1 + blend_factor * ((target_density['R'] / (current_density['R'] + 1e-5)) - 1)
     
     # Limit the adjustment factors to prevent extreme color shifts
-    b_factor = np.clip(b_factor, 0.7, 1.3)
-    g_factor = np.clip(g_factor, 0.7, 1.3)
-    r_factor = np.clip(r_factor, 0.7, 1.3)
+    b_factor = np.clip(b_factor, COLOR_ADJUSTMENT_MIN, COLOR_ADJUSTMENT_MAX)
+    g_factor = np.clip(g_factor, COLOR_ADJUSTMENT_MIN, COLOR_ADJUSTMENT_MAX)
+    r_factor = np.clip(r_factor, COLOR_ADJUSTMENT_MIN, COLOR_ADJUSTMENT_MAX)
     
     # Apply adjustment to each channel
     adjusted_image = image.copy().astype(float)
@@ -186,15 +219,15 @@ def generate_yolo_annotation(image_height, image_width, bbox):
     width_norm = np.clip(width_norm, 0, 1)
     height_norm = np.clip(height_norm, 0, 1)
     
-    return f"0 {center_x:.6f} {center_y:.6f} {width_norm:.6f} {height_norm:.6f}"
+    return f"{CLASS_ID} {center_x:.6f} {center_y:.6f} {width_norm:.6f} {height_norm:.6f}"
 
 
-def generate_single_image(backgrounds_dir, products_dir, output_images_dir, output_labels_dir, image_index):
+def generate_single_image(background_file, products_dir, output_images_dir, output_labels_dir, image_index):
     """
     Generate a single synthetic image following the three-step process.
     
     Args:
-        backgrounds_dir: Path to backgrounds folder
+        background_file: Path to specific background image file
         products_dir: Path to products folder
         output_images_dir: Path to save generated images
         output_labels_dir: Path to save YOLO annotations
@@ -205,20 +238,13 @@ def generate_single_image(backgrounds_dir, products_dir, output_images_dir, outp
     """
     try:
         # Step 1: Load background image and get pixel density
-        bg_path = Path(backgrounds_dir)
-        bg_files = sorted(list(bg_path.glob("*.jpg")) + list(bg_path.glob("*.png")))
-        
-        if not bg_files:
-            logger.warning(f"No background images found in {backgrounds_dir}")
-            return False
-        
-        background = cv2.imread(str(bg_files[0]))
+        background = cv2.imread(str(background_file))
         if background is None:
-            logger.error(f"Failed to load background: {bg_files[0]}")
+            logger.error(f"Failed to load background: {background_file}")
             return False
         
         bg_density = get_pixel_density(background)
-        logger.debug(f"Step 1 - Background density: B={bg_density['B']:.2f}, G={bg_density['G']:.2f}, R={bg_density['R']:.2f}")
+        logger.debug(f"Step 1 - Background: {Path(background_file).name}, Density: B={bg_density['B']:.2f}, G={bg_density['G']:.2f}, R={bg_density['R']:.2f}")
         
         # Step 2: Load product, resize to 20% of background, and match pixel density
         prod_path = Path(products_dir)
@@ -233,9 +259,10 @@ def generate_single_image(backgrounds_dir, products_dir, output_images_dir, outp
             logger.error(f"Failed to load product: {prod_files[0]}")
             return False
         
-        # Resize to 5% of background area
-        resized_product = resize_product(product, background, scale_percentage=5)
-        logger.debug(f"Step 2 - Product resized to {resized_product.shape[1]}x{resized_product.shape[0]}")
+        # Get random scale percentage and resize product
+        random_scale = get_random_scale_percentage()
+        resized_product = resize_product(product, background, scale_percentage=random_scale)
+        logger.debug(f"Step 2 - Product resized to {resized_product.shape[1]}x{resized_product.shape[0]} (scale: {random_scale:.2f}%)")
         
         # Match pixel density
         matched_product = match_pixel_density(resized_product, bg_density)
@@ -279,7 +306,7 @@ def main():
     parser.add_argument(
         "--count",
         type=int,
-        default=10,
+        default=IMAGES_PER_BACKGROUND,
         help="Number of synthetic images to generate"
     )
     parser.add_argument(
@@ -330,16 +357,32 @@ def main():
         logger.info(f"Products folder: {args.products}")
         logger.info(f"Output folder: {args.output}")
         
-        # Generate images
+        # Get all background images
+        bg_path = Path(args.backgrounds)
+        bg_files = sorted(list(bg_path.glob("*.jpg")) + list(bg_path.glob("*.png")))
+        
+        if not bg_files:
+            logger.error(f"No background images found in {args.backgrounds}")
+            sys.exit(1)
+        
+        logger.info(f"Found {len(bg_files)} background image(s)")
+        
+        # Generate images for each background
         successful = 0
-        for i in range(args.count):
-            logger.info(f"\nGenerating image {i+1}/{args.count}...")
-            if generate_single_image(args.backgrounds, args.products, 
-                                   str(output_img_dir), str(output_label_dir), i):
-                successful += 1
+        image_index = 0
+        
+        for bg_file in bg_files:
+            logger.info(f"\nProcessing background: {bg_file.name}")
+            for i in range(args.count):
+                logger.info(f"  Generating image {i+1}/{args.count} for this background...")
+                if generate_single_image(bg_file, args.products, 
+                                       str(output_img_dir), str(output_label_dir), image_index):
+                    successful += 1
+                image_index += 1
         
         logger.info("="*60)
-        logger.info(f"Generation Complete: {successful}/{args.count} images created")
+        total_images = len(bg_files) * args.count
+        logger.info(f"Generation Complete: {successful}/{total_images} images created")
         logger.info("="*60)
         
     except Exception as e:
